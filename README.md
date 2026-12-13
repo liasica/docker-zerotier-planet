@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · [English](README.en.md)
 
-使用 Docker 在 Linux 服务器上部署自己的 ZeroTier Planet，同时提供网络管理界面和 `planet` / `moon` 文件下载服务。适合希望自行管理 ZeroTier 根节点与网络的用户。
+本仓库跟踪 [xubiaolin/docker-zerotier-planet](https://github.com/xubiaolin/docker-zerotier-planet)。登录 ztncui 后，点击右上角的 **Download planet** 即可下载客户端所需的 `planet` 文件。独立文件服务继续支持带密钥的 `planet` 和 `moon` 下载链接。
 
 > **先了解：**客户端需要替换 `planet` 文件才能使用自建 Planet；自建根节点不保证设备间一定直连，也不等于所有业务流量都经过或都不经过这台服务器。管理界面默认通过 **HTTP** 访问，部署后请尽快修改默认密码。
 
@@ -48,7 +48,7 @@
 
 ### 1. 准备服务器
 
-准备一台有**公网 IPv4 地址**的 Linux 服务器，安装 Docker 和 Git。部署脚本面向 Linux；镜像构建脚本面向 `linux/amd64` 和 `linux/arm64`。尚未安装 Docker 时，可参考 [Docker 官方安装文档](https://docs.docker.com/engine/install/)。
+准备一台有公网 IPv4 地址的 `linux/amd64` 服务器，安装 Git 和启用 BuildKit 的 [Docker](https://docs.docker.com/engine/install/)。
 
 在服务器防火墙和云平台安全组中放行实际使用的端口（安装时可按提示修改默认值）：
 
@@ -63,18 +63,16 @@
 ### 2. 运行部署脚本
 
 ```bash
-git clone https://github.com/xubiaolin/docker-zerotier-planet.git
+git clone https://github.com/liasica/docker-zerotier-planet.git
 cd docker-zerotier-planet
 ./deploy.sh
 ```
 
 按提示选择 **1. 安装**，依次填写 ZeroTier、管理界面和文件下载端口，并选择自动获取或手动填写服务器公网 IP。
 
-部署脚本使用 `docker run` 创建容器；仓库没有自带的 Compose 配置文件。
+部署脚本使用 [patch/ztncui/Dockerfile](patch/ztncui/Dockerfile) 构建本地镜像。基础镜像为 `xubiaolin/zerotier-planet-test:1.16.2`，版本和摘要均固定。只有 `patch/ztncui/` 目录参与构建。
 
-**已有部署不要直接选择重新安装：该流程会删除当前项目目录下的 `data/zerotier/`，请先备份，升级请选“更新”。**若镜像拉取失败，先确认 Docker 可以访问镜像仓库，不要直接覆盖服务器现有的 Docker 配置。
-
-请在项目目录运行脚本：数据路径按当前工作目录计算。
+已有部署请先备份 `data/zerotier/`，再选择 **3. 更新**。数据目录位于部署脚本所在的项目目录中。
 
 部署后可检查容器和日志：
 
@@ -87,7 +85,7 @@ docker logs myztplanet
 
 1. 打开 `http://<服务器公网 IP>:3443`（若修改了管理端口，请使用实际端口）并登录。**默认用户名为 `admin`，默认密码为 `password`；首次登录后立即修改密码。**
 2. 在 **Networks** 页面点击 **Add Network**，填写名称并创建网络，记下生成的 **Network ID**。需要自动分配虚拟 IP 时，在网络设置中使用 **Easy Setup** 配置地址段。
-3. 从部署完成时脚本给出的下载地址，或从服务器的 `./data/zerotier/dist/` 获取 `planet` 文件，将它分发给需要连接此私有 Planet 的客户端。`moon` 文件同样生成在该目录中，本项目已把节点自身配置为 moon，其他节点按需下载使用。
+3. 点击 **Download planet** 下载 `data/zerotier/dist/planet`。直接访问 `/controller/planet` 时，未登录的用户会跳转到登录页。独立文件服务的下载链接可在部署菜单中选择 **4. 查看信息** 获取。
 
 ![管理界面与网络列表](assets/ztncui.png)
 
@@ -163,13 +161,26 @@ sudo zerotier-cli peers
 | `data/zerotier/one/` | ZeroTier 身份与控制器数据 |
 | `data/zerotier/config/` | 生成 Planet 所需的配置和密钥 |
 
-**更新前先备份。**运行 `./deploy.sh` 并选择“更新”会保留已挂载的数据，但会重建容器；选择重新“安装”前要特别注意数据清理提示，不能把它当作无损升级。部署脚本在数据目录已有内容时不会自动重新生成 `planet` / `moon`；**只修改 IP 或端口环境变量，不会更新已生成的节点信息和客户端文件。**
+### 更新部署
+
+备份整个 `data/zerotier/` 目录后，在服务器的项目目录中运行以下命令，选择 **3. 更新**。
+
+```bash
+git pull --ff-only origin master
+./deploy.sh
+```
+
+脚本先构建镜像。镜像相同时保留运行中的容器。镜像变化时，确认后重建容器，沿用现有数据和端口。新容器启动失败或未通过健康检查时，脚本尝试启动原容器。数据恢复需要使用备份。
+
+### 同步上游
+
+维护者在开发仓库中将 `upstream` 指向 `https://github.com/xubiaolin/docker-zerotier-planet.git`，执行 `git fetch upstream` 和 `git merge upstream/master`。升级 ZeroTier One 时，在 `patch/ztncui/Dockerfile` 中同步更新镜像标签和摘要。用隔离的数据副本验证登录、下载和网络成员后，将 `master` 推送到 `origin`。
 
 ### 保护管理界面和下载入口
 
 - 首次登录立即修改默认密码；管理界面默认使用 `http://`，`3443` 只是端口号，**不表示已启用 TLS**。
 - 使用防火墙限制管理端口的访问来源；对外提供管理界面时，建议由 Nginx 等反向代理终止 HTTPS。
-- 下载链接和相关密钥不要公开传播。文件服务使用 `SECRET_KEY` 作为下载密钥；如果没有固定该值，容器重启后会生成新密钥，旧下载链接随之失效。镜像中的 `FILE_KEY` **不是**文件服务实际读取的变量。
+- 菜单下载使用当前登录会话，地址中不含密钥。独立文件服务读取 `data/zerotier/config/file_server.key`，首次部署时可用 `SECRET_KEY` 指定初始值。请妥善保管带密钥的链接。
 
 以下示例假设 Nginx 与容器运行在同一台主机，证书已自行准备，且 `3443` 是实际映射的管理端口。还应通过防火墙限制对 `3443` 的直接公网访问：
 
@@ -200,12 +211,12 @@ server {
 
 ### 使用 Docker Compose（手动方式）
 
-仓库**没有附带** `compose.yaml`。如果不使用交互式部署脚本，可将以下示例保存为 `compose.yaml`，填入自己的公网 IPv4 和足够长的随机 `SECRET_KEY` 后，在该文件所在目录运行 `docker compose up -d`：
+将示例保存为项目根目录下的 `compose.yaml`，填写公网 IPv4 和随机生成的 `SECRET_KEY`，运行 `docker compose up -d --build`。
 
 ```yaml
 services:
   myztplanet:
-    image: xubiaolin/zerotier-planet:latest
+    build: './patch/ztncui'
     container_name: myztplanet
     restart: unless-stopped
     ports:
@@ -253,7 +264,7 @@ services:
 
 ### 服务器公网 IP 或通信端口变了怎么办？
 
-备份整个 `data/zerotier/` 后重新规划部署，并生成与新地址相符的 `planet` 文件，然后重新分发给客户端。已有数据非空时，**仅重启容器或改环境变量不会重生成文件**；重新安装可能删除旧数据和身份，操作前务必备份。
+备份整个 `data/zerotier/` 目录，按新地址生成 `planet` 文件，再分发给客户端。仅重启容器或修改环境变量不会更新已发布的文件。
 
 ### 忘记管理密码怎么办？
 
@@ -261,7 +272,7 @@ services:
 
 ### 支持域名或 ARM 服务器吗？
 
-管理界面可以通过域名与反向代理访问；Planet 生成逻辑使用 `IP_ADDR4` / `IP_ADDR6` 填写节点地址，不能简单用域名替代 IP。镜像构建脚本包含 `linux/arm64` 和 `linux/amd64`，使用前请确认所拉取的镜像包含对应架构。
+管理界面支持域名和反向代理。生成 Planet 时需要在 `IP_ADDR4` 或 `IP_ADDR6` 中填写实际地址。当前管理界面补丁使用的基础镜像仅提供 `linux/amd64` 版本。
 
 ### PVE LXC 容器内没有创建虚拟网卡怎么办？
 

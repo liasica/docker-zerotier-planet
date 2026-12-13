@@ -1,35 +1,32 @@
 #!/bin/bash
 
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")" || exit 1
+
 CONTAINER_NAME="myztplanet"
 ZEROTIER_PATH="$(pwd)/data/zerotier"
 CONFIG_PATH="${ZEROTIER_PATH}/config"
 DIST_PATH="${ZEROTIER_PATH}/dist"
 ZTNCUI_PATH="${ZEROTIER_PATH}/ztncui"
-DOCKER_IMAGE_THRID="xubiaolin/zerotier-planet:latest"
-DOCKER_IMAGE_SRC="xubiaolin/zerotier-planet:latest"
-DOCKER_IMAGE=$DOCKER_IMAGE_THRID
+DOCKER_IMAGE='liasica/zerotier-planet:local'
+
 print_message() {
     local message=$1
     local color_code=$2
     echo -e "\033[${color_code}m${message}\033[0m"
 }
-check_proxy(){
-# 检查daemon.json文件是否存在
-if [ -f /etc/docker/daemon.json ]; then
-    echo "daemon.json 文件存在."
-    # 检查daemon.json中是否有代理配置
-  	  if grep -q 'proxy' /etc/docker/daemon.json; then
-        DOCKER_IMAGE=$DOCKER_IMAGE_SRC
-        echo "代理配置已设置.将直接从官方源拉取镜像【$DOCKER_IMAGE_SRC】"
-    else
-        DOCKER_IMAGE=$DOCKER_IMAGE_THRID
-        echo "代理配置未设置,将从第三方服务器拉取镜像【$DOCKER_IMAGE_THRID】"
-    fi
-else
-    echo "daemon.json 文件不存在."
-fi
 
+check_proxy() {
+    if grep -q 'proxy' /etc/docker/daemon.json 2>/dev/null; then
+        echo "Docker 已配置代理"
+    else
+        echo "未在 daemon.json 中检测到代理配置"
+    fi
 }
+
+build_image() {
+    docker build --network=none -t "$DOCKER_IMAGE" ./patch/ztncui
+}
+
 # 检查内核版本
 kernel_check() {
     os_name=$(grep ^ID= /etc/os-release | cut -d'=' -f2 | tr -d '"')
@@ -118,30 +115,48 @@ configure_ip() {
     echo "获取到的IPv6地址为: $ipv6"
 }
 
-# 安装zerotier-planet
+start_planet() {
+    docker run -d \
+        --name "$CONTAINER_NAME" \
+        -p "$ZT_PORT:$ZT_PORT" \
+        -p "$ZT_PORT:$ZT_PORT/udp" \
+        -p "$API_PORT:$API_PORT" \
+        -p "$FILE_PORT:$FILE_PORT" \
+        -e "IP_ADDR4=$ipv4" -e "IP_ADDR6=$ipv6" \
+        -e "ZT_PORT=$ZT_PORT" -e "API_PORT=$API_PORT" -e "FILE_SERVER_PORT=$FILE_PORT" \
+        -v "$DIST_PATH:/app/dist" \
+        -v "$ZTNCUI_PATH:/app/ztncui" \
+        -v "$ZEROTIER_PATH/one:/var/lib/zerotier-one" \
+        -v "$CONFIG_PATH:/app/config" \
+        --restart unless-stopped \
+        "$DOCKER_IMAGE" || return 1
+
+    local attempt
+    for ((attempt = 0; attempt < 60; attempt++)); do
+        case $(docker inspect -f '{{.State.Health.Status}}' "$CONTAINER_NAME") in
+            healthy) return 0 ;;
+            unhealthy) break ;;
+        esac
+        sleep 1
+    done
+    echo "容器未通过健康检查" >&2
+    docker logs --tail 15 "$CONTAINER_NAME" >&2
+    return 1
+}
+
 install() {
-    # kernel_check
-    check_proxy
-    
-    if docker inspect ${CONTAINER_NAME} &>/dev/null; then
-        echo "容器${CONTAINER_NAME}已经存在"
-        read -p "是否更新版本?(y/n) " update_version
-        if [[ "$update_version" =~ ^[Yy]$ ]]; then
-            upgrade
-            exit 0
-        fi
+    if docker container inspect "$CONTAINER_NAME" &>/dev/null; then
+        upgrade
+        return
+    fi
+    if [[ -d "$ZEROTIER_PATH" && -n "$(ls -A "$ZEROTIER_PATH")" ]]; then
+        echo "数据目录已有内容，请核对挂载和容器状态" >&2
+        return 1
     fi
 
-    echo "开始安装，如果你已经安装了，将会删除旧的数据，10秒后开始安装..."
-
-    
-    sleep 10
-
+    build_image || return 1
     install_lsof
-
-    docker rm -f ${CONTAINER_NAME} || true
-    rm -rf ${ZEROTIER_PATH}
-    mkdir -p "${DIST_PATH}" "${ZTNCUI_PATH}" "${ZEROTIER_PATH}/one" "${CONFIG_PATH}"
+    mkdir -p "$DIST_PATH" "$ZTNCUI_PATH" "$ZEROTIER_PATH/one" "$CONFIG_PATH" || return 1
 
     ZT_PORT=$(read_port "请输入zerotier-planet要使用的端口号，例如9994: ")
     API_PORT=$(read_port "请输入zerotier-planet的API端口号，例如3443: ")
@@ -168,119 +183,50 @@ install() {
     echo "IPv6地址为：${ipv6}"
     echo "---------------------------"
 
-    docker run -d \
-        --name ${CONTAINER_NAME} \
-        -p ${ZT_PORT}:${ZT_PORT} \
-        -p ${ZT_PORT}:${ZT_PORT}/udp \
-        -p ${API_PORT}:${API_PORT} \
-        -p ${FILE_PORT}:${FILE_PORT} \
-        -e IP_ADDR4=${ipv4} \
-        -e IP_ADDR6=${ipv6} \
-        -e ZT_PORT=${ZT_PORT} \
-        -e API_PORT=${API_PORT} \
-        -e FILE_SERVER_PORT=${FILE_PORT} \
-        -v ${DIST_PATH}:/app/dist \
-        -v ${ZTNCUI_PATH}:/app/ztncui \
-        -v ${ZEROTIER_PATH}/one:/var/lib/zerotier-one \
-        -v ${CONFIG_PATH}:/app/config \
-        --restart unless-stopped \
-        ${DOCKER_IMAGE}
-
-    sleep 10
-
-    KEY=$(docker exec -it ${CONTAINER_NAME} sh -c 'cat /app/config/file_server.key' | tr -d '\r')
-    MOON_NAME=$(docker exec -it ${CONTAINER_NAME} sh -c 'ls /app/dist | grep moon' | tr -d '\r')
+    start_planet || return 1
 
     echo "安装完成"
-    echo "---------------------------"
-    echo "请访问 http://${ipv4}:${API_PORT} 进行配置"
-    echo "默认用户名：admin"
-    echo "默认密码：password"
-    echo "请及时修改密码"
-    echo "---------------------------"
-    echo "moon配置和planet配置在 ${DIST_PATH} 目录下"
-    echo "moons 文件下载： http://${ipv4}:${FILE_PORT}/${MOON_NAME}?key=${KEY} "
-    echo "planet文件下载： http://${ipv4}:${FILE_PORT}/planet?key=${KEY} "
-    echo "---------------------------"
-    echo "请放行以下端口：${ZT_PORT}/tcp,${ZT_PORT}/udp，${API_PORT}/tcp，${FILE_PORT}/tcp"
-    echo "---------------------------"
+    info
 }
 
-install_from_config() {
-    if [ ! -d "${CONFIG_PATH}" ] || [ ! "$(ls -A ${CONFIG_PATH})" ]; then
-        echo "配置文件目录不存在或为空，请先上传配置文件"
-        exit 1
-    fi
-
-    extract_config() {
-        local config_name=$1
-        cat ${CONFIG_PATH}/${config_name} | tr -d '\r'
-    }
-
-    ipv4=$(extract_config "ip_addr4")
-    ipv6=$(extract_config "ip_addr6")
-    API_PORT=$(extract_config "ztncui.port")
-    FILE_PORT=$(extract_config "file_server.port")
-    ZT_PORT=$(extract_config "zerotier-one.port")
-    KEY=$(extract_config "file_server.key")
-    MOON_NAME=$(ls ${DIST_PATH}/ | grep moon | tr -d '\r')
-
-    echo "---------------------------"
-    echo "ipv4:${ipv4}"
-    echo "ipv6:${ipv6}"
-    echo "API_PORT:${API_PORT}"
-    echo "FILE_PORT:${FILE_PORT}"
-    echo "ZT_PORT:${ZT_PORT}"
-    echo "KEY:${KEY}"
-    echo "MOON_NAME:${MOON_NAME}"
-    echo "---------------------------"
-
-    docker run -d \
-        --name ${CONTAINER_NAME} \
-        -p ${ZT_PORT}:${ZT_PORT} \
-        -p ${ZT_PORT}:${ZT_PORT}/udp \
-        -p ${API_PORT}:${API_PORT} \
-        -p ${FILE_PORT}:${FILE_PORT} \
-        -e IP_ADDR4=${ipv4} \
-        -e IP_ADDR6=${ipv6} \
-        -e ZT_PORT=${ZT_PORT} \
-        -e API_PORT=${API_PORT} \
-        -e FILE_SERVER_PORT=${FILE_PORT} \
-        -v ${DIST_PATH}:/app/dist \
-        -v ${ZTNCUI_PATH}:/app/ztncui \
-        -v ${ZEROTIER_PATH}/one:/var/lib/zerotier-one \
-        -v ${CONFIG_PATH}:/app/config \
-        --restart unless-stopped \
-        ${DOCKER_IMAGE}
+load_config() {
+    ipv4=$(tr -d '\r' < "$CONFIG_PATH/ip_addr4") || return 1
+    ipv6=$(tr -d '\r' < "$CONFIG_PATH/ip_addr6") || return 1
+    API_PORT=$(tr -d '\r' < "$CONFIG_PATH/ztncui.port") || return 1
+    FILE_PORT=$(tr -d '\r' < "$CONFIG_PATH/file_server.port") || return 1
+    ZT_PORT=$(tr -d '\r' < "$CONFIG_PATH/zerotier-one.port") || return 1
 }
 
 upgrade() {
-    if ! docker inspect ${CONTAINER_NAME} &>/dev/null; then
-        echo "容器${CONTAINER_NAME}不存在，请先安装"
-        exit 1
+    local previous="${CONTAINER_NAME}-previous" old_image new_image source
+    old_image=$(docker container inspect -f '{{.Image}}' "$CONTAINER_NAME") || return 1
+    source=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/zerotier-one"}}{{.Source}}{{end}}{{end}}' "$CONTAINER_NAME")
+    if [[ "$source" != "$ZEROTIER_PATH/one" || ! -s "$CONFIG_PATH/file_server.key" || ! -s "$DIST_PATH/planet" ]]; then
+        echo "请核对容器挂载、下载密钥和 planet 文件" >&2
+        return 1
     fi
 
-    docker pull ${DOCKER_IMAGE}
-    new_image_id=$(docker inspect ${DOCKER_IMAGE} --format='{{.Id}}')
-    old_image_id=$(docker inspect ${CONTAINER_NAME} --format='{{.Image}}')
-    if [ "$new_image_id" == "$old_image_id" ]; then
-        print_message "当前版本已经是最新版本" "32"
-        exit 0
-    else
-        echo "发现新版本，开始升级...new_image_id:${new_image_id},old_image_id:${old_image_id}"
-        echo "更新可能存在风险，请手动备份data目录中的数据,谨慎操作"
-        read -p "是否继续升级?(y/n) " continue_upgrade
-        if [[ ! "$continue_upgrade" =~ ^[Yy]$ ]]; then
-            echo "已取消升级"
-            exit 0
-        fi
+    build_image || return 1
+    new_image=$(docker image inspect -f '{{.Id}}' "$DOCKER_IMAGE") || return 1
+    if [[ "$new_image" == "$old_image" ]]; then
+        print_message "容器已使用当前版本" "32"
+        return 0
     fi
 
-    echo "开始升级，将会删除旧的容器，10秒后开始升级..."
-    sleep 10
+    load_config || return 1
+    read -r -p "请备份 data 目录。确认重建容器？[y/N] " continue_upgrade
+    [[ "$continue_upgrade" =~ ^[Yy]$ ]] || return 0
+    docker rename "$CONTAINER_NAME" "$previous" || return 1
+    if docker stop "$previous" && start_planet; then
+        docker rm "$previous"
+        print_message "更新完成" "32"
+        return 0
+    fi
 
-    docker rm -f ${CONTAINER_NAME} || true
-    install_from_config
+    echo "更新失败，正在恢复原容器" >&2
+    docker rm -f "$CONTAINER_NAME" 2>/dev/null || true
+    docker rename "$previous" "$CONTAINER_NAME" && docker start "$CONTAINER_NAME"
+    return 1
 }
 
 info() {
@@ -289,23 +235,15 @@ info() {
         exit 1
     fi
 
-    extract_config() {
-        local config_name=$1
-        cat ${CONFIG_PATH}/${config_name} | tr -d '\r'
-    }
-
-    ipv4=$(extract_config "ip_addr4")
-    ipv6=$(extract_config "ip_addr6")
-    API_PORT=$(extract_config "ztncui.port")
-    FILE_PORT=$(extract_config "file_server.port")
-    ZT_PORT=$(extract_config "zerotier-one.port")
-    KEY=$(extract_config "file_server.key")
-    MOON_NAME=$(ls ${DIST_PATH}/ | grep moon | tr -d '\r')
+    load_config || return 1
+    local KEY MOON_NAME
+    KEY=$(tr -d '\r\n' < "$CONFIG_PATH/file_server.key") || return 1
+    MOON_NAME=$(find "$DIST_PATH" -maxdepth 1 -type f -name '*.moon' -printf '%f' -quit)
 
     echo "---------------------------"
     print_message "以下端口的tcp和udp协议请放行：${ZT_PORT}，${API_PORT}，${FILE_PORT}" "32"
     echo "---------------------------"
-    echo "请访问 http://${ipv4}:${API_PORT} 进行配置"
+    echo "管理地址为 http://${ipv4}:${API_PORT}，登录后点击 Download planet 下载文件"
     echo "默认用户名：admin"
     echo "默认密码：password"
     echo "请及时修改密码"

@@ -1,0 +1,39 @@
+--- a/controllers/auth.js
++++ b/controllers/auth.js
+@@ -41,4 +41,5 @@
+ exports.restrict = function(req, res, next) {
+   if (req.session.user) {
++    res.locals.authenticated = true;
+     next();
+   } else {
+--- a/routes/zt_controller.js
++++ b/routes/zt_controller.js
+@@ -7,3 +7,4 @@
+ const express = require('express');
++const fs = require('node:fs');
+ const auth = require('../controllers/auth');
+ const restrict = auth.restrict;
+@@ -19,2 +20,11 @@
++router.get('/planet', restrict, function(req, res) {
++  res.set('Cache-Control', 'private, no-store');
++  const flag = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW;
++  fs.readFile('/app/dist/planet', { flag }, function(err, data) {
++    if (err || !data.length) return res.status(404).send('Planet file unavailable.');
++    res.attachment('planet').send(data);
++  });
++});
++
+ // Get request for creating a network
+ router.get('/network/create', restrict, networkController.network_create_get);
+--- a/views/head_layout.pug
++++ b/views/head_layout.pug
+@@ -40,4 +40,9 @@
+           ul.nav.navbar-nav.navbar-right
++            if authenticated
++              li
++                a(href='/controller/planet')
++                  span.glyphicon.glyphicon-download-alt(aria-hidden='true')
++                  |  Download planet
+             li
+               block nav_login
+                 a(href='/logout')

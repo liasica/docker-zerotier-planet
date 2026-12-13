@@ -2,3 +2,15 @@
 /data
 .DS_Store
 .vscode
+.env
+.env.*
+!.env.example
+*.secret
+*.c25519
+*.moon
+*.key
+planet
+moon.json
+node_modules/
+*.tar.gz
+/compose.yaml

@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · [English](README.en.md)
 
-Deploy your own ZeroTier Planet on a Linux server with Docker. The deployment also provides a web-based network management interface and a download service for `planet` and `moon` files. It is intended for users who want to manage their own ZeroTier root node and networks.
+This fork tracks [xubiaolin/docker-zerotier-planet](https://github.com/xubiaolin/docker-zerotier-planet). Sign in to ztncui and select **Download planet** in the top right to download the client file. The separate file service also accepts keyed links for `planet` and `moon`.
 
 > **Before you start:** Clients must replace their `planet` file to use the self-hosted Planet. Running your own root node does not guarantee direct connections between devices, nor does it mean all application traffic will—or will not—pass through this server. The management interface uses **HTTP** by default; change the default password promptly after deployment.
 
@@ -48,7 +48,7 @@ WeChat official account:
 
 ### 1. Prepare a Server
 
-Prepare a Linux server with a **public IPv4 address**, and install Docker and Git. The deployment script targets Linux; the image build script targets `linux/amd64` and `linux/arm64`. If you have not installed Docker, consult the [official Docker installation guide](https://docs.docker.com/engine/install/).
+Use a `linux/amd64` server with a public IPv4 address, Git and [Docker](https://docs.docker.com/engine/install/) with BuildKit enabled.
 
 Allow the ports you actually use through both the server firewall and your cloud provider's security group. You can change the default ports when the installer prompts you:
 
@@ -63,18 +63,16 @@ Allow the ports you actually use through both the server firewall and your cloud
 ### 2. Run the Deployment Script
 
 ```bash
-git clone https://github.com/xubiaolin/docker-zerotier-planet.git
+git clone https://github.com/liasica/docker-zerotier-planet.git
 cd docker-zerotier-planet
 ./deploy.sh
 ```
 
 Select **1. Install** and enter the ZeroTier, management interface, and file download ports. Then choose whether to detect your server's public IP automatically or enter it manually.
 
-The deployment script creates a container with `docker run`; this repository does not include a Compose configuration file.
+The script builds a local image from [patch/ztncui/Dockerfile](patch/ztncui/Dockerfile) using only the `patch/ztncui/` directory as the build context. The base image is `xubiaolin/zerotier-planet-test:1.16.2`, pinned by version and digest.
 
-**Do not choose Install again on an existing deployment without a backup: it deletes `data/zerotier/` under the current project directory. Choose Update for an upgrade.** If the image cannot be pulled, check Docker's access to the image registry before replacing any existing Docker configuration on your server.
-
-Run the script from the project directory: its data paths are based on your current working directory.
+For an existing deployment, back up `data/zerotier/` in the project directory and select **3. Update**.
 
 After deployment, check the container and its logs:
 
@@ -87,7 +85,7 @@ docker logs myztplanet
 
 1. Open `http://<server-public-IP>:3443` (or the management port you selected) and sign in. **The default username is `admin` and the default password is `password`; change the password immediately after your first login.**
 2. On the **Networks** page, click **Add Network**, enter a name, and create the network. Record the generated **Network ID**. To assign virtual IP addresses automatically, configure a range under **Easy Setup** in the network settings.
-3. Obtain the `planet` file from the download URL printed by the script or from `./data/zerotier/dist/` on the server. Distribute it to clients that need to connect to this private Planet. The `moon` file is generated in the same directory; this deployment also configures the node itself as a moon, and other nodes may download the file as needed.
+3. Select **Download planet** to get `data/zerotier/dist/planet`. The `/controller/planet` route redirects guests to the login page. Select **4. View information** in the deployment menu to get keyed file service links.
 
 ![Management interface and network list](assets/ztncui.png)
 
@@ -163,13 +161,26 @@ The deployment script mounts the following host directories into the container. 
 | `data/zerotier/one/` | ZeroTier identity and controller data |
 | `data/zerotier/config/` | Configuration and keys used to generate the Planet |
 
-**Back up before updating.** Choosing Update in `./deploy.sh` retains mounted data but recreates the container. Watch for the data-deletion warning before choosing Install again; it is not a lossless upgrade. When the data directory is nonempty, the deployment does not automatically regenerate `planet` / `moon`: **changing an IP address or port environment variable alone will not update the generated node information or client files.**
+### Update the deployment
+
+Back up the entire `data/zerotier/` directory. Run these commands in the project directory on the server and select **3. Update**.
+
+```bash
+git pull --ff-only origin master
+./deploy.sh
+```
+
+The script builds the image first. If the image is unchanged, the container keeps running. Otherwise, confirm the update to recreate the container with the saved data and ports. If startup or health checks fail, the script tries to restart the previous container. Use the backup for data recovery.
+
+### Sync with upstream
+
+In the development clone, point `upstream` at `https://github.com/xubiaolin/docker-zerotier-planet.git`. Run `git fetch upstream` and `git merge upstream/master`. To upgrade ZeroTier One, update the image tag and digest in `patch/ztncui/Dockerfile`. Verify login, downloads and network membership on an isolated copy of the data before pushing `master` to `origin`.
 
 ### Protect the Management and Download Endpoints
 
 - Change the default password immediately after the first login. The management interface uses `http://` by default; port `3443` **does not imply TLS**.
 - Restrict access to the management port with a firewall. If exposing the interface externally, consider terminating HTTPS with a reverse proxy such as Nginx.
-- Do not share download links or keys publicly. The file service reads `SECRET_KEY` for its download key. If it is not fixed, the container generates a new key after a restart and old download links stop working. The image's `FILE_KEY` variable is **not** read by the file service.
+- The menu uses the current login session and keeps the key out of the URL. The separate file service reads `data/zerotier/config/file_server.key`. Set `SECRET_KEY` during the initial deployment to supply a custom key. Keep keyed links private.
 
 The following example assumes Nginx and the container run on the same host, you already have a certificate, and `3443` is the management port you mapped. Also restrict direct public access to `3443` with a firewall:
 
@@ -200,12 +211,12 @@ server {
 
 ### Using Docker Compose (Manual Setup)
 
-This repository **does not include** a `compose.yaml`. If you prefer not to use the interactive deployment script, save the following example as `compose.yaml`, replace the public IPv4 address and `SECRET_KEY` with your own values (use a long random key), then run `docker compose up -d` from the directory containing the file:
+Save this example as `compose.yaml` in the project root, set the public IPv4 address and a random `SECRET_KEY`, and run `docker compose up -d --build`.
 
 ```yaml
 services:
   myztplanet:
-    image: xubiaolin/zerotier-planet:latest
+    build: './patch/ztncui'
     container_name: myztplanet
     restart: unless-stopped
     ports:
@@ -253,7 +264,7 @@ After a client replaces its `planet` file with the one generated by this project
 
 ### What if the server's public IP or communication port changes?
 
-Back up all of `data/zerotier/`, plan the redeployment, generate a `planet` file matching the new address, and redistribute it to clients. If the existing data directory is nonempty, **restarting the container or changing an environment variable alone will not regenerate the file**. Reinstalling may delete the old data and identity, so back up first.
+Back up `data/zerotier/`, generate a `planet` file matching the new address, and redistribute it to clients. Restarting the container or changing environment variables alone will not regenerate a published file.
 
 ### What if I forget the management password?
 
@@ -261,7 +272,7 @@ Run `./deploy.sh` from the project directory and select Reset Password from the 
 
 ### Are custom domains and ARM servers supported?
 
-You can access the management interface through a domain and reverse proxy. Planet generation uses `IP_ADDR4` / `IP_ADDR6` for node addresses; you cannot simply substitute a domain name for an IP address. The image build script includes `linux/arm64` and `linux/amd64`; confirm that the image you pull includes the architecture you need.
+The management interface supports a domain and a reverse proxy. Planet generation requires numerical addresses in `IP_ADDR4` or `IP_ADDR6`. The base image for the management UI patch is available for `linux/amd64` only.
 
 ### Why is no virtual network interface created inside a PVE LXC container?
 
